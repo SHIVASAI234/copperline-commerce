@@ -1,0 +1,8 @@
+{
+  "name": "COPPERLINE",
+  "description": "Thoughtfully crafted copper and stainless steel everyday essentials. Made for Life.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

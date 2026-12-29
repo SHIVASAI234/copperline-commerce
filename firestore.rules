@@ -1,0 +1,660 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives & Zero-Trust Identity Helpers (NO custom-claim reliance)
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'shivasaichavala777@gmail.com';
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userRole() {
+      return hasUserProfile()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : 'customer';
+    }
+
+    function isSecurityAdmin() {
+      return isBootstrapAdmin() || (isVerifiedUser() && userRole() == 'security_administrator');
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isVerifiedUser() && userRole() in ['administrator', 'security_administrator']);
+    }
+
+    function isRole(allowedRoles) {
+      return isAdmin() || (isVerifiedUser() && userRole() in allowedRoles);
+    }
+
+    function isOrgMember(orgId) {
+      return isVerifiedUser()
+        && isValidId(orgId)
+        && exists(/databases/$(database)/documents/organisations/$(orgId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/organisations/$(orgId)/members/$(request.auth.uid)).data.active == true;
+    }
+
+    function isOrgManager(orgId) {
+      return isOrgMember(orgId)
+        && get(/databases/$(database)/documents/organisations/$(orgId)/members/$(request.auth.uid)).data.orgRole == 'corporate_manager';
+    }
+
+    function isShortStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserPublic(d) {
+      return d.keys().hasAll(['uid', 'displayName', 'role', 'mfaVerified', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'displayName', 'role', 'orgId', 'mfaVerified', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && isShortStr(d.displayName, 1, 80)
+        && d.role in [
+          'customer', 'corporate_buyer', 'corporate_manager', 'university_buyer',
+          'fulfilment_staff', 'engraving_staff', 'support', 'finance',
+          'marketing', 'administrator', 'security_administrator'
+        ]
+        && (!('orgId' in d) || (d.orgId is string && d.orgId.size() <= 64 && d.orgId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && d.mfaVerified is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(d) {
+      return d.keys().hasAll(['ownerId', 'email', 'updatedAt'])
+        && d.keys().hasOnly(['ownerId', 'email', 'phone', 'shippingAddress', 'updatedAt'])
+        && isValidId(d.ownerId)
+        && isShortStr(d.email, 3, 160)
+        && (!('phone' in d) || isShortStr(d.phone, 0, 40))
+        && (!('shippingAddress' in d) || isShortStr(d.shippingAddress, 0, 400))
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidOrg(d) {
+      return d.keys().hasAll(['orgId', 'name', 'type', 'ownerId', 'createdAt'])
+        && d.keys().hasOnly(['orgId', 'name', 'type', 'ownerId', 'createdAt'])
+        && isValidId(d.orgId)
+        && isShortStr(d.name, 2, 120)
+        && d.type in ['corporate', 'university', 'hospitality', 'retail']
+        && isValidId(d.ownerId)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidOrgMember(d) {
+      return d.keys().hasAll(['uid', 'orgRole', 'active', 'addedAt'])
+        && d.keys().hasOnly(['uid', 'orgRole', 'active', 'addedAt'])
+        && isValidId(d.uid)
+        && d.orgRole in ['corporate_buyer', 'corporate_manager', 'university_buyer']
+        && d.active is bool
+        && d.addedAt is timestamp;
+    }
+
+    function isValidProduct(d) {
+      return d.keys().hasAll(['sku', 'name', 'basePriceEur', 'stock', 'active', 'updatedAt'])
+        && d.keys().hasOnly(['sku', 'name', 'basePriceEur', 'stock', 'active', 'updatedAt'])
+        && isValidId(d.sku)
+        && isShortStr(d.name, 2, 100)
+        && d.basePriceEur is number && d.basePriceEur >= 0 && d.basePriceEur <= 50000
+        && d.stock is number && d.stock >= 0 && d.stock <= 1000000
+        && d.active is bool
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidOrder(d) {
+      return d.keys().hasAll([
+          'orderId', 'ownerId', 'currency', 'subtotalEur', 'discountEur',
+          'taxEur', 'shippingEur', 'totalEur', 'status', 'engravingStatus',
+          'itemCount', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'orderId', 'ownerId', 'orgId', 'currency', 'subtotalEur', 'discountEur',
+          'taxEur', 'shippingEur', 'totalEur', 'status', 'engravingStatus',
+          'itemCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.orderId)
+        && isValidId(d.ownerId)
+        && (!('orgId' in d) || (d.orgId is string && d.orgId.size() <= 64 && d.orgId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && d.currency in ['EUR', 'GBP', 'INR', 'AED', 'USD', 'SGD']
+        && d.subtotalEur is number && d.subtotalEur >= 0 && d.subtotalEur <= 500000
+        && d.discountEur is number && d.discountEur >= 0 && d.discountEur <= d.subtotalEur
+        && d.taxEur is number && d.taxEur >= 0 && d.taxEur <= 250000
+        && d.shippingEur is number && d.shippingEur >= 0 && d.shippingEur <= 10000
+        && d.totalEur is number && d.totalEur >= 0 && d.totalEur <= 760000
+        && d.status in ['pending_payment', 'paid_sandbox', 'engraving', 'fulfilment', 'dispatched', 'cancelled', 'refunded']
+        && d.engravingStatus in ['none', 'pending_review', 'approved', 'rejected', 'completed']
+        && d.itemCount is number && d.itemCount >= 1 && d.itemCount <= 5000
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCorporateQuote(d) {
+      return d.keys().hasAll([
+          'quoteId', 'ownerId', 'orgId', 'organisationName', 'quantity',
+          'productName', 'finish', 'artworkStatus', 'status', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'quoteId', 'ownerId', 'orgId', 'organisationName', 'quantity',
+          'productName', 'finish', 'engravingText', 'artworkId', 'artworkStatus',
+          'status', 'unitEstimateEur', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.quoteId)
+        && isValidId(d.ownerId)
+        && isValidId(d.orgId)
+        && isShortStr(d.organisationName, 2, 120)
+        && d.quantity is number && d.quantity >= 10 && d.quantity <= 25000
+        && isShortStr(d.productName, 2, 100)
+        && d.finish in ['forest', 'copper', 'graphite', 'silver', 'ivory']
+        && (!('engravingText' in d) || isShortStr(d.engravingText, 0, 40))
+        && (!('artworkId' in d) || (d.artworkId is string && d.artworkId.size() <= 64 && d.artworkId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && d.artworkStatus in ['none', 'pending_review', 'approved', 'changes_requested']
+        && d.status in ['new_enquiry', 'in_review', 'quotation_sent', 'approved', 'rejected']
+        && (!('unitEstimateEur' in d) || (d.unitEstimateEur is number && d.unitEstimateEur >= 0 && d.unitEstimateEur <= 1000))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCampusEnquiry(d) {
+      return d.keys().hasAll([
+          'enquiryId', 'ownerId', 'orgId', 'institutionName', 'department',
+          'quantity', 'status', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'enquiryId', 'ownerId', 'orgId', 'institutionName', 'department',
+          'quantity', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(d.enquiryId)
+        && isValidId(d.ownerId)
+        && isValidId(d.orgId)
+        && isShortStr(d.institutionName, 2, 120)
+        && isShortStr(d.department, 2, 100)
+        && d.quantity is number && d.quantity >= 10 && d.quantity <= 50000
+        && d.status in ['new_enquiry', 'in_review', 'sample_approved', 'closed']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidGiftCard(d) {
+      return d.keys().hasAll(['cardId', 'amountEur', 'status', 'updatedAt'])
+        && d.keys().hasOnly(['cardId', 'amountEur', 'status', 'redeemedByUid', 'redeemedOrderId', 'updatedAt'])
+        && isValidId(d.cardId)
+        && d.amountEur is number && d.amountEur > 0 && d.amountEur <= 2500
+        && d.status in ['active', 'redeemed', 'revoked']
+        && (!('redeemedByUid' in d) || (d.redeemedByUid is string && d.redeemedByUid.size() <= 128 && d.redeemedByUid.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('redeemedOrderId' in d) || (d.redeemedOrderId is string && d.redeemedOrderId.size() <= 64 && d.redeemedOrderId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWarranty(d) {
+      return d.keys().hasAll(['ownerId', 'productName', 'batchRef', 'purchaseDate', 'createdAt'])
+        && d.keys().hasOnly(['ownerId', 'productName', 'batchRef', 'purchaseDate', 'createdAt'])
+        && isValidId(d.ownerId)
+        && isShortStr(d.productName, 2, 100)
+        && isValidId(d.batchRef)
+        && isShortStr(d.purchaseDate, 4, 24)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidTicket(d) {
+      return d.keys().hasAll(['ownerId', 'subject', 'message', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['ownerId', 'subject', 'message', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(d.ownerId)
+        && isShortStr(d.subject, 2, 140)
+        && isShortStr(d.message, 2, 1200)
+        && d.status in ['open', 'in_progress', 'resolved', 'closed']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidArtwork(d) {
+      return d.keys().hasAll(['artworkId', 'ownerId', 'mimeType', 'sizeBytes', 'sha256', 'reviewStatus', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['artworkId', 'ownerId', 'orgId', 'mimeType', 'sizeBytes', 'sha256', 'reviewStatus', 'createdAt', 'updatedAt'])
+        && isValidId(d.artworkId)
+        && isValidId(d.ownerId)
+        && (!('orgId' in d) || (d.orgId is string && d.orgId.size() <= 64 && d.orgId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && d.mimeType in ['image/png', 'image/jpeg', 'image/svg+xml']
+        && d.sizeBytes is number && d.sizeBytes > 0 && d.sizeBytes <= 2097152
+        && d.sha256 is string && d.sha256.size() == 64 && d.sha256.matches('^[a-f0-9]+$')
+        && d.reviewStatus in ['pending_review', 'approved', 'changes_requested']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCampaign(d) {
+      return d.keys().hasAll(['campaignId', 'name', 'status', 'channel', 'budgetEur', 'updatedAt'])
+        && d.keys().hasOnly(['campaignId', 'name', 'status', 'channel', 'budgetEur', 'updatedAt'])
+        && isValidId(d.campaignId)
+        && isShortStr(d.name, 2, 100)
+        && d.status in ['draft', 'active', 'paused', 'completed']
+        && isShortStr(d.channel, 2, 60)
+        && d.budgetEur is number && d.budgetEur >= 0 && d.budgetEur <= 5000000
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidLead(d) {
+      return d.keys().hasAll(['leadId', 'accountName', 'segment', 'status', 'source', 'ownerEmail', 'nextAction', 'updatedAt'])
+        && d.keys().hasOnly(['leadId', 'accountName', 'segment', 'status', 'source', 'ownerEmail', 'nextAction', 'updatedAt'])
+        && isValidId(d.leadId)
+        && isShortStr(d.accountName, 2, 120)
+        && d.segment in ['corporate', 'campus', 'retail', 'hospitality']
+        && d.status in ['new', 'qualified', 'proposal', 'won', 'lost']
+        && isShortStr(d.source, 2, 80)
+        && isShortStr(d.ownerEmail, 3, 120)
+        && isShortStr(d.nextAction, 2, 160)
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['actorUid', 'actorRole', 'action', 'targetPath', 'detail', 'createdAt'])
+        && d.keys().hasOnly(['actorUid', 'actorRole', 'action', 'targetPath', 'detail', 'createdAt'])
+        && isValidId(d.actorUid)
+        && isShortStr(d.actorRole, 2, 40)
+        && isShortStr(d.action, 2, 80)
+        && isShortStr(d.targetPath, 1, 180)
+        && isShortStr(d.detail, 1, 400)
+        && d.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // 1. Public-safe RBAC profiles (NO PII here)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      // Prevent self-assigned privilege escalation: users may only create 'customer' with mfaVerified: false
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSecurityAdmin()
+          || (userId == request.auth.uid && incoming().role == 'customer' && incoming().mfaVerified == false && !('orgId' in incoming()))
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSecurityAdmin()
+          || (userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isSecurityAdmin() && isValidId(userId);
+
+      // 2. Split-collection PII isolation
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(userId) && isValidId(docId)
+          && isValidUserPrivate(incoming())
+          && incoming().ownerId == userId
+          && incoming().updatedAt == request.time
+          && (request.auth.uid == userId || isSecurityAdmin());
+        allow update: if isVerifiedUser()
+          && isValidId(userId) && isValidId(docId)
+          && isValidUserPrivate(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'shippingAddress', 'updatedAt'])
+          && (request.auth.uid == userId || isSecurityAdmin());
+        allow delete: if isSecurityAdmin() && isValidId(userId) && isValidId(docId);
+      }
+    }
+
+    // 3. Admin marker collection (Security Admin only)
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isSecurityAdmin());
+      allow list: if isSecurityAdmin();
+      allow create, update, delete: if isSecurityAdmin() && isValidId(userId);
+    }
+
+    // 4. Organisations & Master Gate members subcollection
+    match /organisations/{orgId} {
+      allow get: if isValidId(orgId) && (isOrgMember(orgId) || isRole(['marketing', 'finance']));
+      allow list: if isRole(['marketing', 'finance']);
+      allow create: if isVerifiedUser()
+        && isValidId(orgId)
+        && isValidOrg(incoming())
+        && incoming().orgId == orgId
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isAdmin()
+        && isValidId(orgId)
+        && isValidOrg(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type']);
+      allow delete: if isSecurityAdmin() && isValidId(orgId);
+
+      match /members/{memberId} {
+        allow get: if isValidId(orgId) && isValidId(memberId) && (request.auth.uid == memberId || isOrgManager(orgId) || isAdmin());
+        allow list: if isOrgManager(orgId) || isAdmin();
+        allow create, update: if isValidId(orgId) && isValidId(memberId)
+          && isValidOrgMember(incoming())
+          && incoming().uid == memberId
+          && incoming().addedAt == request.time
+          && (isAdmin() || isOrgManager(orgId));
+        allow delete: if isValidId(orgId) && isValidId(memberId) && (isAdmin() || isOrgManager(orgId));
+      }
+    }
+
+    // 5. Public catalog (pricing protected; fulfilment updates stock only)
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().sku == existing().sku
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (userRole() == 'fulfilment_staff' && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']))
+        );
+      allow delete: if isSecurityAdmin() && isValidId(productId);
+    }
+
+    // 6. Orders (strict owner isolation + immutable pricing + terminal locking)
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        existing().ownerId == request.auth.uid
+        || isRole(['fulfilment_staff', 'engraving_staff', 'support', 'finance'])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid
+        || isRole(['fulfilment_staff', 'engraving_staff', 'support', 'finance'])
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().orderId == orderId
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending_payment'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().orderId == existing().orderId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().subtotalEur == existing().subtotalEur
+        && incoming().discountEur == existing().discountEur
+        && incoming().taxEur == existing().taxEur
+        && incoming().shippingEur == existing().shippingEur
+        && incoming().totalEur == existing().totalEur
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            !(existing().status in ['dispatched', 'cancelled', 'refunded'])
+            && (
+              (userRole() == 'fulfilment_staff' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && incoming().status in ['fulfilment', 'dispatched'])
+              || (userRole() == 'engraving_staff' && incoming().diff(existing()).affectedKeys().hasOnly(['engravingStatus', 'updatedAt']))
+              || (userRole() == 'finance' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && incoming().status in ['refunded', 'cancelled'])
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 7. Corporate Quotes (Master Gate organisation isolation)
+    match /corporate_quotes/{quoteId} {
+      allow get: if isSignedIn() && isValidId(quoteId) && (
+        isOrgMember(existing().orgId)
+        || isRole(['marketing', 'finance', 'engraving_staff'])
+      );
+      allow list: if isSignedIn() && (
+        isOrgMember(resource.data.orgId)
+        || isRole(['marketing', 'finance', 'engraving_staff'])
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(quoteId)
+        && isValidCorporateQuote(incoming())
+        && incoming().quoteId == quoteId
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'new_enquiry'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isOrgMember(incoming().orgId) || isAdmin());
+      allow update: if isVerifiedUser()
+        && isValidId(quoteId)
+        && isValidCorporateQuote(incoming())
+        && incoming().quoteId == existing().quoteId
+        && incoming().ownerId == existing().ownerId
+        && incoming().orgId == existing().orgId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            !(existing().status in ['approved', 'rejected'])
+            && (
+              (isOrgManager(existing().orgId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && incoming().status in ['approved', 'rejected'])
+              || (userRole() == 'engraving_staff' && incoming().diff(existing()).affectedKeys().hasOnly(['artworkStatus', 'updatedAt']))
+              || (userRole() == 'marketing' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isSecurityAdmin() && isValidId(quoteId);
+    }
+
+    // 8. Campus Enquiries (University buyer + org isolation)
+    match /campus_enquiries/{enquiryId} {
+      allow get: if isSignedIn() && isValidId(enquiryId) && (
+        existing().ownerId == request.auth.uid
+        || isOrgMember(existing().orgId)
+        || isRole(['marketing', 'finance'])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid
+        || isRole(['marketing', 'finance'])
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(enquiryId)
+        && isValidCampusEnquiry(incoming())
+        && incoming().enquiryId == enquiryId
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'new_enquiry'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(enquiryId)
+        && isValidCampusEnquiry(incoming())
+        && incoming().enquiryId == existing().enquiryId
+        && incoming().ownerId == existing().ownerId
+        && incoming().orgId == existing().orgId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (userRole() == 'marketing' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isSecurityAdmin() && isValidId(enquiryId);
+    }
+
+    // 9. Gift Cards (Single-use terminal lock preventing double redemption)
+    match /gift_cards/{cardId} {
+      allow get: if isSignedIn() && isValidId(cardId) && isRole(['finance']);
+      allow list: if isRole(['finance']);
+      allow create: if isRole(['finance']) && isValidId(cardId) && isValidGiftCard(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(cardId)
+        && isValidGiftCard(incoming())
+        && incoming().cardId == existing().cardId
+        && incoming().amountEur == existing().amountEur
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && existing().status != 'redeemed')
+          || (
+            existing().status == 'active'
+            && incoming().status == 'redeemed'
+            && incoming().redeemedByUid == request.auth.uid
+            && ('redeemedOrderId' in incoming())
+            && isValidId(incoming().redeemedOrderId)
+            && exists(/databases/$(database)/documents/orders/$(incoming().redeemedOrderId))
+            && get(/databases/$(database)/documents/orders/$(incoming().redeemedOrderId)).data.ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedByUid', 'redeemedOrderId', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 10. Warranties (owner-isolated)
+    match /warranties/{warrantyId} {
+      allow get: if isSignedIn() && isValidId(warrantyId) && (existing().ownerId == request.auth.uid || isRole(['support']));
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isRole(['support']));
+      allow create: if isVerifiedUser()
+        && isValidId(warrantyId)
+        && isValidWarranty(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if isSecurityAdmin() && isValidId(warrantyId);
+    }
+
+    // 11. Support Tickets (owner + support role)
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) && (existing().ownerId == request.auth.uid || isRole(['support']));
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isRole(['support']));
+      allow create: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (userRole() == 'support' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isSecurityAdmin() && isValidId(ticketId);
+    }
+
+    // 12. Private Artwork Metadata (owner/org/engraving_staff/admin only)
+    match /artwork_records/{artworkId} {
+      allow get: if isSignedIn() && isValidId(artworkId) && (
+        existing().ownerId == request.auth.uid
+        || ('orgId' in existing() && isOrgMember(existing().orgId))
+        || isRole(['engraving_staff'])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid
+        || isRole(['engraving_staff'])
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(artworkId)
+        && isValidArtwork(incoming())
+        && incoming().artworkId == artworkId
+        && incoming().ownerId == request.auth.uid
+        && incoming().reviewStatus == 'pending_review'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(artworkId)
+        && isValidArtwork(incoming())
+        && incoming().artworkId == existing().artworkId
+        && incoming().ownerId == existing().ownerId
+        && incoming().sha256 == existing().sha256
+        && incoming().mimeType == existing().mimeType
+        && incoming().sizeBytes == existing().sizeBytes
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (userRole() == 'engraving_staff' && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'updatedAt']))
+        );
+      allow delete: if isSecurityAdmin() && isValidId(artworkId);
+    }
+
+    // 13. Go-to-Market Campaigns (marketing + admin)
+    match /gtm_campaigns/{campaignId} {
+      allow get, list: if isRole(['marketing', 'finance']);
+      allow create, update: if isRole(['marketing'])
+        && isValidId(campaignId)
+        && isValidCampaign(incoming())
+        && incoming().campaignId == campaignId
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(campaignId);
+    }
+
+    // 14. Go-to-Market Lead Pipeline (marketing + admin)
+    match /gtm_leads/{leadId} {
+      allow get, list: if isRole(['marketing']);
+      allow create, update: if isRole(['marketing'])
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().leadId == leadId
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(leadId);
+    }
+
+    // 15. Immutable Append-Only Audit Logs
+    match /audit_logs/{logId} {
+      allow get, list: if isRole(['administrator', 'security_administrator']);
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 16. System-Only Payment Webhook Events (NO client writes)
+    match /payment_events/{eventId} {
+      allow get, list: if isRole(['finance', 'administrator', 'security_administrator']);
+      allow create, update, delete: if false;
+    }
+
+    // 17. Connection health check sentinel document (non-sensitive ping)
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "firestore": {
+    "database": "ai-studio-copperline-1f261d29-1937-474d-85db-8c51715ddfab",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  }
+}

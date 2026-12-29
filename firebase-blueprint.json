@@ -1,0 +1,337 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-PII user role and display profile used for least-privilege RBAC lookups.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "customer",
+            "corporate_buyer",
+            "corporate_manager",
+            "university_buyer",
+            "fulfilment_staff",
+            "engraving_staff",
+            "support",
+            "finance",
+            "marketing",
+            "administrator",
+            "security_administrator"
+          ]
+        },
+        "orgId": { "type": "string", "minLength": 0, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "mfaVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "mfaVerified", "createdAt", "updatedAt"]
+    },
+    "UserPrivatePii": {
+      "title": "UserPrivatePii",
+      "description": "Split-collection isolated PII document readable strictly by owner or security/admin.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "shippingAddress": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "updatedAt"]
+    },
+    "Organisation": {
+      "title": "Organisation",
+      "description": "Corporate or university customer organisation record.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["corporate", "university", "hospitality", "retail"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "name", "type", "ownerId", "createdAt"]
+    },
+    "OrganisationMember": {
+      "title": "OrganisationMember",
+      "description": "Master-gate membership record mapping user UID to role within an organisation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgRole": { "type": "string", "enum": ["corporate_buyer", "corporate_manager", "university_buyer"] },
+        "active": { "type": "boolean" },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orgRole", "active", "addedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Public Copperline catalog SKU record.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "basePriceEur": { "type": "number" },
+        "stock": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "name", "basePriceEur", "stock", "active", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer or organisation order with immutable server-verified totals.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 0, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "currency": { "type": "string", "enum": ["EUR", "GBP", "INR", "AED", "USD", "SGD"] },
+        "subtotalEur": { "type": "number" },
+        "discountEur": { "type": "number" },
+        "taxEur": { "type": "number" },
+        "shippingEur": { "type": "number" },
+        "totalEur": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["pending_payment", "paid_sandbox", "engraving", "fulfilment", "dispatched", "cancelled", "refunded"]
+        },
+        "engravingStatus": {
+          "type": "string",
+          "enum": ["none", "pending_review", "approved", "rejected", "completed"]
+        },
+        "itemCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "ownerId", "currency", "subtotalEur", "discountEur", "taxEur", "shippingEur", "totalEur", "status", "engravingStatus", "itemCount", "createdAt", "updatedAt"]
+    },
+    "CorporateQuote": {
+      "title": "CorporateQuote",
+      "description": "Organisation-isolated corporate gifting quotation and artwork approval record.",
+      "type": "object",
+      "properties": {
+        "quoteId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisationName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "quantity": { "type": "number" },
+        "productName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "finish": { "type": "string", "enum": ["forest", "copper", "graphite", "silver", "ivory"] },
+        "engravingText": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "artworkId": { "type": "string", "minLength": 0, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "artworkStatus": { "type": "string", "enum": ["none", "pending_review", "approved", "changes_requested"] },
+        "status": { "type": "string", "enum": ["new_enquiry", "in_review", "quotation_sent", "approved", "rejected"] },
+        "unitEstimateEur": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quoteId", "ownerId", "orgId", "organisationName", "quantity", "productName", "finish", "artworkStatus", "status", "createdAt", "updatedAt"]
+    },
+    "CampusEnquiry": {
+      "title": "CampusEnquiry",
+      "description": "University or institutional enquiry strictly isolated to submitting buyer/org and authorised staff.",
+      "type": "object",
+      "properties": {
+        "enquiryId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "institutionName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "department": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "status": { "type": "string", "enum": ["new_enquiry", "in_review", "sample_approved", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enquiryId", "ownerId", "orgId", "institutionName", "department", "quantity", "status", "createdAt", "updatedAt"]
+    },
+    "GiftCard": {
+      "title": "GiftCard",
+      "description": "Single-use or balance-tracked gift card protected by atomic redemption and terminal lock.",
+      "type": "object",
+      "properties": {
+        "cardId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amountEur": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "redeemed", "revoked"] },
+        "redeemedByUid": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "redeemedOrderId": { "type": "string", "minLength": 0, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cardId", "amountEur", "status", "updatedAt"]
+    },
+    "WarrantyRegistration": {
+      "title": "WarrantyRegistration",
+      "description": "Customer-owned product warranty registration.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "batchRef": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchaseDate": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "productName", "batchRef", "purchaseDate", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer support request accessible strictly to ticket owner and support/admin roles.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "ArtworkMetadata": {
+      "title": "ArtworkMetadata",
+      "description": "Private metadata record pointing to validated server-confined artwork file (never public blobs).",
+      "type": "object",
+      "properties": {
+        "artworkId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 0, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/svg+xml"] },
+        "sizeBytes": { "type": "number" },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]+$" },
+        "reviewStatus": { "type": "string", "enum": ["pending_review", "approved", "changes_requested"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["artworkId", "ownerId", "mimeType", "sizeBytes", "sha256", "reviewStatus", "createdAt", "updatedAt"]
+    },
+    "GtmCampaign": {
+      "title": "GtmCampaign",
+      "description": "Protected marketing campaign metadata for Copperline GTM operations.",
+      "type": "object",
+      "properties": {
+        "campaignId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["draft", "active", "paused", "completed"] },
+        "channel": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "budgetEur": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["campaignId", "name", "status", "channel", "budgetEur", "updatedAt"]
+    },
+    "GtmLead": {
+      "title": "GtmLead",
+      "description": "Internal corporate, university, or retail prospect pipeline item.",
+      "type": "object",
+      "properties": {
+        "leadId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "segment": { "type": "string", "enum": ["corporate", "campus", "retail", "hospitality"] },
+        "status": { "type": "string", "enum": ["new", "qualified", "proposal", "won", "lost"] },
+        "source": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ownerEmail": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "nextAction": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["leadId", "accountName", "segment", "status", "source", "ownerEmail", "nextAction", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only security and operations audit entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetPath": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorRole", "action", "targetPath", "detail", "createdAt"]
+    },
+    "PaymentEvent": {
+      "title": "PaymentEvent",
+      "description": "System-only idempotency record for HMAC-verified sandbox payment webhooks.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 4, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "orderId", "verified", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Non-PII RBAC profile; owner reads own profile, security_admin manages roles."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivatePii" },
+      "description": "Isolated PII document; owner, administrator, and security_administrator only."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Existence-checked admin marker collection managed exclusively by security_admin."
+    },
+    "/organisations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organisation" },
+      "description": "Organisation metadata guarded by active member subcollection."
+    },
+    "/organisations/{orgId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/OrganisationMember" },
+      "description": "Master-gate subcollection mapping UIDs to active organisation roles."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable catalog; inventory updates restricted to fulfilment/admin."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Owner- and role-isolated orders with immutable server-calculated prices."
+    },
+    "/corporate_quotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/CorporateQuote" },
+      "description": "Organisation-isolated corporate quotations and artwork approvals."
+    },
+    "/campus_enquiries/{enquiryId}": {
+      "schema": { "$ref": "#/entities/CampusEnquiry" },
+      "description": "Institution-isolated university enquiry records."
+    },
+    "/gift_cards/{cardId}": {
+      "schema": { "$ref": "#/entities/GiftCard" },
+      "description": "Sandbox gift cards protected against double redemption via terminal status lock."
+    },
+    "/warranties/{warrantyId}": {
+      "schema": { "$ref": "#/entities/WarrantyRegistration" },
+      "description": "Customer-owned product warranty registrations."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support tickets accessible to owner and support/admin roles."
+    },
+    "/artwork_records/{artworkId}": {
+      "schema": { "$ref": "#/entities/ArtworkMetadata" },
+      "description": "Private metadata referencing server-confined uploaded artwork."
+    },
+    "/gtm_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/GtmCampaign" },
+      "description": "Protected Go-to-Market campaign definitions."
+    },
+    "/gtm_leads/{leadId}": {
+      "schema": { "$ref": "#/entities/GtmLead" },
+      "description": "Protected GTM corporate, campus, and retail lead pipeline."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only audit trail readable by administrator and security_administrator."
+    },
+    "/payment_events/{eventId}": {
+      "schema": { "$ref": "#/entities/PaymentEvent" },
+      "description": "Server-only verified webhook idempotency records."
+    }
+  }
+}
